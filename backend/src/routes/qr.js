@@ -9,8 +9,11 @@ const { toSen, fromSen, nextReceiptNo, variantTextFor, loadSale } = require('../
 const PRICE_TIERS = ['customer', 'dealer', 'staff'];
 const PAYMENT_METHODS = ['cash', 'qr', 'online_banking'];
 
-// Helper to extract clean SKU from scanned QR string
-function parseQrCode(rawCode) {
+// Helper to extract clean SKU from scanned QR string.
+// Label format: HQ-{branchCode}-{sku}-{productId}. The branch code and the SKU may both contain hyphens
+// (for example branch "KAF-KT"), so the text alone cannot say where the SKU starts. The product id at the
+// end is exact, so we look that product up and accept its SKU only when the label really ends with it.
+async function parseQrCode(rawCode) {
   if (!rawCode) return '';
   let code = String(rawCode).trim();
   code = code.replace(/^["']|["']$/g, '');
@@ -20,7 +23,19 @@ function parseQrCode(rawCode) {
     code = code.substring(8).trim();
   }
 
-  // Format 2: HQ-{branchCode}-{sku}-{productId}; SKU may contain hyphens.
+  // Format 2 (current): resolve by the trailing product id, so hyphens in the branch code cannot confuse it.
+  const byId = code.match(/^HQ-(.+)-(\d+)$/);
+  if (byId) {
+    try {
+      const [rows] = await pool.query('SELECT sku FROM products WHERE id = ? LIMIT 1', [parseInt(byId[2], 10)]);
+      const sku = rows[0] && rows[0].sku;
+      if (sku && (`-${byId[1]}`).endsWith(`-${sku}`)) return sku;
+    } catch (err) {
+      console.error('QR parse lookup failed, using text parsing:', err.message);
+    }
+  }
+
+  // Fallback: text parsing for a branch code without hyphens.
   const productToken = code.match(/^HQ-[^-]+-(.+)-(\d+)$/);
   if (productToken) return productToken[1].trim();
 
@@ -128,7 +143,7 @@ router.get('/lookup', authenticateToken, async (req, res) => {
       return res.status(400).json({ success: false, message: 'QR code or SKU is required.' });
     }
 
-    const cleanCode = parseQrCode(rawCode);
+    const cleanCode = await parseQrCode(rawCode);
 
     // Resolve branch
     let targetBranch = null;
@@ -359,7 +374,7 @@ router.post('/pos-transaction', authenticateToken, async (req, res) => {
 
       // Look up product by id, sku, qr_code, or name with branch business isolation
       const rawItemCode = item.sku || item.qr_code || item.item_code || '';
-      const cleanSku = parseQrCode(rawItemCode);
+      const cleanSku = await parseQrCode(rawItemCode);
 
       const [pRows] = await connection.query(`
         SELECT p.* FROM products p
@@ -661,7 +676,7 @@ router.post('/scan-deduct', authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, code: 'BRANCH_INACTIVE', message: 'Your branch is set to inactive, so it cannot sell. Ask HQ to reactivate it.' });
     }
 
-    const cleanCode = parseQrCode(qr_code);
+    const cleanCode = await parseQrCode(qr_code);
 
     const [lookupRows] = await pool.query(
       `SELECT p.id, p.sku, p.name, COALESCE(pbs.quantity, 0) AS quantity
