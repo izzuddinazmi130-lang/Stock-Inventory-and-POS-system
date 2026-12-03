@@ -182,6 +182,10 @@ server.on('error', (err) => {
   }
   throw err;
 });
+// Deliver queued stock-change webhooks to websites (retries with backoff are handled inside).
+const { drainWebhooks } = require('./utils/webhookPush');
+setInterval(() => { drainWebhooks(pool).catch(err => console.error('Webhook drain failed:', err.message)); }, 15000).unref();
+
 server.listen(PORT, () => {
   console.log(`🚀 HQ Inventory Express API running on http://localhost:${PORT}`);
 });
