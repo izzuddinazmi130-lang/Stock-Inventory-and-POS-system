@@ -125,3 +125,24 @@ test('recordOnlineOrder is also callable directly', async () => {
   const r = await recordOnlineOrder(pool, { id: client, business_id: 1, branch_id: 1, name: 'Kaftanasia website' }, order('ORD-9', [{ sku: 'A-9', qty: 1, unit_price_sen: 100 }]));
   assert.equal(r.duplicate, false);
 });
+
+test('review: absurdly large quantity or price is a 400, not a 500', async () => {
+  await seedItem(pool, { sku: 'R-1', qty: 1 });
+  assert.equal((await post(order('R-ORD-1', [{ sku: 'R-1', qty: 1e12, unit_price_sen: 100 }]))).status, 400);
+  assert.equal((await post(order('R-ORD-2', [{ sku: 'R-1', qty: 1, unit_price_sen: 1e15 }]))).status, 400);
+});
+
+test('review: null, empty or string price/qty is rejected (no free sale)', async () => {
+  await seedItem(pool, { sku: 'R-2', qty: 5 });
+  for (const line of [{ sku: 'R-2', qty: 1, unit_price_sen: null }, { sku: 'R-2', qty: 1, unit_price_sen: '' }, { sku: 'R-2', qty: '2', unit_price_sen: 100 }, { sku: 'R-2', qty: [2], unit_price_sen: 100 }, { sku: 'R-2', qty: 1, unit_price_sen: '100' }]) {
+    assert.equal((await post(order('R-ORD-3', [line]))).status, 400, JSON.stringify(line));
+  }
+  assert.equal(await stockOf('R-2'), 5);
+});
+
+test('review: refs that differ only by case never give a 500', async () => {
+  await seedItem(pool, { sku: 'R-3', qty: 5 });
+  const rs = await Promise.all([post(order('Case-1', [{ sku: 'R-3', qty: 1, unit_price_sen: 100 }])), post(order('case-1', [{ sku: 'R-3', qty: 1, unit_price_sen: 100 }]))]);
+  assert.deepEqual(rs.map(r => r.status), [200, 200]);
+  assert.equal(await stockOf('R-3'), 4);
+});

@@ -5,6 +5,9 @@ class OnlineOrderError extends Error {
 }
 
 const PAYMENT_METHODS = ['fpx', 'card'];
+const MAX_QTY = 1000;
+const MAX_PRICE_SEN = 100000000; // RM1,000,000 per unit
+const MAX_LINES = 100;
 
 function validate(order) {
   const bad = (m) => new OnlineOrderError(400, 'bad_request', m);
@@ -12,13 +15,13 @@ function validate(order) {
   const ref = typeof order.external_ref === 'string' ? order.external_ref.trim() : '';
   if (!ref || ref.length > 100) throw bad('external_ref required (max 100 chars)');
   if (!PAYMENT_METHODS.includes(order.payment_method)) throw bad('payment_method must be fpx or card');
-  if (!Array.isArray(order.lines) || order.lines.length === 0) throw bad('lines required');
+  if (!Array.isArray(order.lines) || order.lines.length === 0 || order.lines.length > MAX_LINES) throw bad(`lines required (1 to ${MAX_LINES})`);
   const lines = order.lines.map((l) => {
     const sku = typeof l?.sku === 'string' ? l.sku.trim() : '';
-    const qty = Number(l?.qty); const price = Number(l?.unit_price_sen);
+    const qty = l?.qty; const price = l?.unit_price_sen;
     if (!sku) throw bad('line sku required');
-    if (!Number.isInteger(qty) || qty < 1) throw bad('line qty must be a whole number >= 1');
-    if (!Number.isInteger(price) || price < 0) throw bad('line unit_price_sen must be a whole number >= 0');
+    if (typeof qty !== 'number' || !Number.isSafeInteger(qty) || qty < 1 || qty > MAX_QTY) throw bad(`line qty must be a whole number from 1 to ${MAX_QTY}`);
+    if (typeof price !== 'number' || !Number.isSafeInteger(price) || price < 0 || price > MAX_PRICE_SEN) throw bad('line unit_price_sen must be a whole number of sen from 0 to 100000000');
     return { sku, qty, price_sen: price };
   });
   return { ref, lines, payment_method: order.payment_method, customer: order.customer || {}, shipping_sen: Number(order.shipping_sen) || 0 };
@@ -44,10 +47,10 @@ async function loadExisting(conn, apiClientId, ref) {
 async function recordOnlineOrder(pool, apiClient, rawOrder) {
   const order = validate(rawOrder);
   const conn = await pool.getConnection();
-  const lockName = `onlineorder:${apiClient.id}:${order.ref}`.slice(0, 64);
+  const lockName = `onlineorder:${apiClient.id}:${order.ref.toLowerCase()}`.slice(0, 64);
   let locked = false;
   try {
-    const [[lk]] = await conn.query('SELECT GET_LOCK(?, 15) AS ok', [lockName]);
+    const [[lk]] = await conn.query('SELECT GET_LOCK(?, 5) AS ok', [lockName]);
     if (lk.ok !== 1) throw new OnlineOrderError(503, 'busy', 'Order is being processed, retry shortly');
     locked = true;
 
@@ -122,6 +125,11 @@ async function recordOnlineOrder(pool, apiClient, rawOrder) {
       return { sale_id: sale.insertId, receipt_no: receiptNo, duplicate: false, oversold, lines, changed_product_ids: ids };
     } catch (err) {
       await conn.rollback();
+      // Another request recorded the same ref first (e.g. refs differing only by case): return its result.
+      if (err.code === 'ER_DUP_ENTRY' && /uq_sales_external/.test(err.message)) {
+        const dup = await loadExisting(conn, apiClient.id, order.ref);
+        if (dup) return dup;
+      }
       throw err;
     }
   } finally {
