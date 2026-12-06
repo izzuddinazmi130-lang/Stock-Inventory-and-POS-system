@@ -4,6 +4,7 @@ const QRCode = require('qrcode');
 const pool = require('../config/db');
 const { authenticateToken, recordAuditLog } = require('../middleware/auth');
 const { emitToBusiness } = require('../utils/realtime');
+const { queueStockChange } = require('../utils/webhookPush');
 const { toSen, fromSen, nextReceiptNo, variantTextFor, loadSale } = require('../utils/sales');
 
 const PRICE_TIERS = ['customer', 'dealer', 'staff'];
@@ -621,6 +622,7 @@ router.post('/pos-transaction', authenticateToken, async (req, res) => {
         action: mode === 'stock_out' ? 'pos_sale' : 'pos_restock'
       });
     }
+    queueStockChange(pool, { businessId: req.user.business_id, branchId: targetBranch, productIds: processedItems.map(i => i.product_id) });
     emitToBusiness(req, req.user.business_id, 'stock_movement', {
       branch_id: targetBranch,
       action: mode,
@@ -736,6 +738,7 @@ router.post('/scan-deduct', authenticateToken, async (req, res) => {
       connection.release();
 
       emitToBusiness(req, req.user.business_id, 'inventory_updated', { branch_id: targetBranch, item_id: item.id, new_qty: newQty });
+      queueStockChange(pool, { businessId: req.user.business_id, branchId: targetBranch, productIds: [item.id] });
 
       return res.json({
         success: true,

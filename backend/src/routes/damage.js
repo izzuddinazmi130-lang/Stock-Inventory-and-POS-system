@@ -8,6 +8,7 @@ const pool = require('../config/db');
 const { authenticateToken, recordAuditLog } = require('../middleware/auth');
 const { resolveScope, handleScopeError } = require('../middleware/scope');
 const { emitToBusiness } = require('../utils/realtime');
+const { queueStockChange } = require('../utils/webhookPush');
 
 // Ensure upload directory exists
 const { UPLOAD_ROOT } = require('../config/uploads');
@@ -336,6 +337,7 @@ router.post('/', authenticateToken, upload.array('photos', 5), async (req, res) 
 
     // Emit live socket event
     emitToBusiness(req, businessId, 'inventory_updated', { branch_id: targetBranch, item_id: product_id, new_qty: newQty });
+    queueStockChange(pool, { businessId, branchId: targetBranch, productIds: [product_id] });
     emitToBusiness(req, businessId, 'damage_reported', { report_id: reportId, branch_id: targetBranch, product_id });
 
     return res.json({
@@ -444,6 +446,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     );
 
     emitToBusiness(req, report.business_id, 'inventory_updated', { branch_id: report.branch_id, item_id: report.product_id, new_qty: newQty });
+    queueStockChange(pool, { businessId: report.business_id, branchId: report.branch_id, productIds: [report.product_id] });
     emitToBusiness(req, report.business_id, 'damage_deleted', { report_id: reportId, branch_id: report.branch_id, product_id: report.product_id });
 
     return res.json({

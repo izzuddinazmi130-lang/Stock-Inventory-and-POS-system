@@ -130,6 +130,8 @@ app.use('/api/branches', require('./routes/branches'));
 app.use('/api/stores', require('./routes/stores'));
 app.use('/api/damage-reports', require('./routes/damage'));
 app.use('/api/sales', require('./routes/sales'));
+// Machine-to-machine API for websites (API-key auth, scoped to one business + branch)
+app.use('/api/external/v1', require('./routes/external').createExternalRouter(pool, require('./middleware/apiKey').authenticateApiKey));
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
@@ -180,6 +182,10 @@ server.on('error', (err) => {
   }
   throw err;
 });
+// Deliver queued stock-change webhooks to websites (retries with backoff are handled inside).
+const { drainWebhooks } = require('./utils/webhookPush');
+setInterval(() => { drainWebhooks(pool).catch(err => console.error('Webhook drain failed:', err.message)); }, 15000).unref();
+
 server.listen(PORT, () => {
   console.log(`🚀 HQ Inventory Express API running on http://localhost:${PORT}`);
 });

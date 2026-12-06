@@ -7,6 +7,7 @@ const pool = require('../config/db');
 const { authenticateToken, requireRole, recordAuditLog } = require('../middleware/auth');
 const { resolveScope, handleScopeError } = require('../middleware/scope');
 const { emitToBusiness } = require('../utils/realtime');
+const { queueStockChange } = require('../utils/webhookPush');
 const { isBlank, isWholeNumber, isMoney } = require('../utils/validate');
 
 const PRICE_LABELS = { selling_price: 'Customer price', price_dealer: 'Dealer price', price_staff: 'Staff price', cost_price: 'Cost price', unit_price: 'Cost price' };
@@ -529,6 +530,7 @@ router.post('/add-to-branch', authenticateToken, async (req, res) => {
     affectedBranchIds.forEach(bid => {
       emitToBusiness(req, branchMap.get(bid).business_id, 'inventory_updated', { branch_id: bid, action: 'add_to_branch' });
     });
+    changed.forEach(r => queueStockChange(pool, { businessId: branchMap.get(r.branch_id).business_id, branchId: r.branch_id, productIds: [r.product_id] }));
 
     return res.json({
       success: changed.length > 0,
@@ -725,6 +727,7 @@ router.post('/', authenticateToken, async (req, res) => {
     await recordAuditLog(req.user.id, req.user.role, 'CREATE_ITEM', 'products', createdProductIds[0], null, { item_name, category, sizes: sizeRows.map(row => row?.size).filter(Boolean), branches: targetBranchIds }, req);
 
     targetBranchIds.forEach(bid => emitToBusiness(req, businessId, 'inventory_updated', { branch_id: bid, action: 'create' }));
+    targetBranchIds.forEach(bid => queueStockChange(pool, { businessId, branchId: bid, productIds: createdProductIds }));
 
     return res.json({
       success: true,
@@ -863,6 +866,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     );
 
     emitToBusiness(req, item.business_id, 'inventory_updated', { product_id: productId, action: 'update' });
+    queueStockChange(pool, { businessId: item.business_id, branchId: null, productIds: [productId] });
 
     return res.json({ success: true, message: 'Product updated successfully!', item: updated[0] });
   } catch (err) {
@@ -971,6 +975,7 @@ router.post('/adjust-stock', authenticateToken, async (req, res) => {
     await recordAuditLog(req.user.id, req.user.role, `STOCK_${adjustment_type.toUpperCase()}`, 'product_branch_stock', stocks[0].id, { old_qty: curQty }, { new_qty: newQty }, req);
 
     emitToBusiness(req, product.business_id, 'inventory_updated', { branch_id: targetBranch, item_id, new_qty: newQty });
+    queueStockChange(pool, { businessId: product.business_id, branchId: targetBranch, productIds: [item_id] });
 
     return res.json({ success: true, message: `Stock updated successfully! New balance: ${newQty} units.`, new_quantity: newQty });
   } catch (err) {
@@ -1041,6 +1046,7 @@ router.delete('/:id/branches/:branchId', authenticateToken, async (req, res) => 
       { branch_id: branchId, branch_name: branch.name, quantity: qty },
       { sku: product.sku, name: product.name, remaining_branches: stockRows.length - 1 }, req);
     emitToBusiness(req, product.business_id, 'inventory_updated', { product_id: productId, branch_id: branchId, action: 'remove_from_branch' });
+    queueStockChange(pool, { businessId: product.business_id, branchId, productIds: [productId] });
 
     const left = stockRows.length - 1;
     return res.json({
